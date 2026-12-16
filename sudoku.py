@@ -1,7 +1,10 @@
-"""Головоломка «Судоку» — графическое приложение на Tkinter.
+"""Головоломка «Судоку» — приложение с графическим интерфейсом на Tkinter.
 
-Версия с главным меню: уровни сложности, настройка размера окна,
-подсказки и показ решения.
+Лабораторная работа № 3 «Приложения с графическим интерфейсом».
+
+Игра генерирует судоку трёх уровней сложности, позволяет вводить числа
+с клавиатуры, проверять решение, получать подсказки и менять размер
+окна через меню настроек.
 """
 
 import random
@@ -17,15 +20,17 @@ from sudoku_logic import (
     is_complete,
 )
 
-COLOR_BG = "#fafafa"
-COLOR_GIVEN = "#202020"
-COLOR_USER = "#1a5fb4"
-COLOR_ERROR = "#cc0000"
-COLOR_HINT = "#2e7d32"
-COLOR_SELECTED = "#bbdefb"
-COLOR_PEER = "#e3f2fd"
-COLOR_SAME = "#90caf9"
+# --- Цветовая схема --------------------------------------------------------
+COLOR_BG = "#fafafa"        # фон обычной клетки
+COLOR_GIVEN = "#202020"     # цифры, заданные головоломкой
+COLOR_USER = "#1a5fb4"      # цифры, введённые игроком
+COLOR_ERROR = "#cc0000"     # ошибочные цифры
+COLOR_HINT = "#2e7d32"      # цифры, поставленные подсказкой
+COLOR_SELECTED = "#bbdefb"  # выбранная клетка
+COLOR_PEER = "#e3f2fd"      # строка/столбец/квадрат выбранной клетки
+COLOR_SAME = "#90caf9"      # клетки с таким же числом
 
+# --- Доступные размеры окна -------------------------------------------------
 WINDOW_SIZES = {
     "Маленький (540x600)": "540x600",
     "Средний (630x700)": "630x700",
@@ -40,25 +45,37 @@ class SudokuApp:
     """Главное окно игры «Судоку»."""
 
     def __init__(self, root):
+        """Создаёт окно, меню, игровое поле и запускает новую игру."""
         self.root = root
         self.root.title("Судоку")
 
         self.difficulty = tk.StringVar(value="Средняя")
         self.window_size = tk.StringVar(value="Средний (630x700)")
 
-        self.cells = []
-        self.given = []
-        self.hinted = []
-        self.puzzle = []
-        self.solution = []
-        self.selected = None
+        self.cells = []       # двумерный список виджетов Entry
+        self.given = []       # флаги «клетка задана головоломкой»
+        self.hinted = []      # флаги «клетка заполнена подсказкой»
+        self.puzzle = []      # текущая головоломка
+        self.solution = []    # её полное решение
+        self.selected = None  # координаты выбранной клетки
+        self._seconds = 0     # время текущей партии в секундах
+        self._timer_job = None
 
         self._build_menu()
         self._build_toolbar()
         self._build_grid()
+        self._build_statusbar()
+
+        # Перехват необработанных исключений: показываем окно с ошибкой,
+        # но не завершаем программу
+        self.root.report_callback_exception = self._on_unexpected_error
+
         self._apply_window_size()
         self.new_game()
 
+    # ------------------------------------------------------------------ #
+    # Построение интерфейса
+    # ------------------------------------------------------------------ #
     def _build_menu(self):
         """Создаёт главное меню приложения."""
         menu_bar = tk.Menu(self.root)
@@ -79,7 +96,8 @@ class SudokuApp:
         settings_menu = tk.Menu(menu_bar, tearoff=0)
         for name in WINDOW_SIZES:
             settings_menu.add_radiobutton(
-                label=name, variable=self.window_size,
+                label=name,
+                variable=self.window_size,
                 command=self._apply_window_size,
             )
         menu_bar.add_cascade(label="Настройки", menu=settings_menu)
@@ -91,6 +109,7 @@ class SudokuApp:
         self.root.config(menu=menu_bar)
 
     def _build_toolbar(self):
+        """Создаёт панель кнопок под меню."""
         toolbar = tk.Frame(self.root, pady=6)
         toolbar.pack()
         buttons = (
@@ -112,6 +131,7 @@ class SudokuApp:
 
         for box_row in range(BOX_SIZE):
             for box_col in range(BOX_SIZE):
+                # каждый квадрат 3x3 — отдельная рамка с тёмной окантовкой
                 block = tk.Frame(board_frame, bg="#333333", padx=1, pady=1)
                 block.grid(row=box_row, column=box_col, padx=1, pady=1)
                 for r in range(BOX_SIZE):
@@ -119,34 +139,61 @@ class SudokuApp:
                         row = box_row * BOX_SIZE + r
                         col = box_col * BOX_SIZE + c
                         cell = tk.Entry(
-                            block, width=2, justify="center",
-                            font=FONT_USER, bd=0, highlightthickness=0,
+                            block,
+                            width=2,
+                            justify="center",
+                            font=FONT_USER,
+                            bd=0,
+                            highlightthickness=0,
                             readonlybackground=COLOR_BG,
                         )
                         cell.grid(row=r, column=c, padx=1, pady=1, ipady=6)
                         cell.bind("<Key>", self._make_key_handler(row, col))
-                        cell.bind("<Button-1>",
-                                  self._make_select_handler(row, col))
-                        cell.bind("<FocusIn>",
-                                  self._make_select_handler(row, col))
+                        cell.bind(
+                            "<Button-1>", self._make_select_handler(row, col)
+                        )
+                        cell.bind(
+                            "<FocusIn>", self._make_select_handler(row, col)
+                        )
                         self.cells[row][col] = cell
 
+    def _build_statusbar(self):
+        """Создаёт строку состояния с уровнем сложности и таймером."""
+        status = tk.Frame(self.root, pady=4)
+        status.pack(fill=tk.X, side=tk.BOTTOM)
+        self.status_label = tk.Label(status, text="")
+        self.status_label.pack(side=tk.LEFT, padx=10)
+        self.timer_label = tk.Label(status, text="Время: 00:00")
+        self.timer_label.pack(side=tk.RIGHT, padx=10)
+
+    # ------------------------------------------------------------------ #
+    # Игровой процесс
+    # ------------------------------------------------------------------ #
     def new_game(self):
-        """Начинает новую партию."""
-        self.puzzle, self.solution = generate_puzzle(self.difficulty.get())
+        """Начинает новую партию: генерирует головоломку и очищает поле."""
+        try:
+            self.puzzle, self.solution = generate_puzzle(self.difficulty.get())
+        except Exception as exc:  # защита от сбоя генерации
+            messagebox.showerror(
+                "Ошибка", f"Не удалось создать головоломку:\n{exc}"
+            )
+            return
         self.given = [
             [self.puzzle[r][c] != EMPTY for c in range(SIZE)]
             for r in range(SIZE)
         ]
         self.hinted = [[False] * SIZE for _ in range(SIZE)]
         self.selected = None
+        self._seconds = 0
         self._render_board()
+        self._update_status()
+        self._restart_timer()
 
     def check_solution(self):
         """Проверяет введённые числа и подсвечивает ошибки."""
         board = self._current_board()
         errors = count_errors(board, self.solution)
-        self._render_board()
+        self._render_board()  # сбросить прошлую подсветку ошибок
         for r, c in errors:
             if not self.given[r][c]:
                 self.cells[r][c].config(fg=COLOR_ERROR)
@@ -156,16 +203,24 @@ class SudokuApp:
                 "Ошибочные клетки выделены красным."
             )
         elif is_complete(board, self.solution):
-            messagebox.showinfo("Победа!", "Поздравляем! Судоку решено.")
+            self._stop_timer()
+            messagebox.showinfo(
+                "Победа!",
+                f"Поздравляем! Судоку решено за "
+                f"{self._format_time(self._seconds)}.",
+            )
         else:
             messagebox.showinfo(
-                "Проверка", "Ошибок нет. Продолжайте заполнять поле!")
+                "Проверка", "Ошибок нет. Продолжайте заполнять поле!"
+            )
 
     def give_hint(self):
         """Заполняет одну случайную пустую клетку правильным числом."""
         board = self._current_board()
         empty_cells = [
-            (r, c) for r in range(SIZE) for c in range(SIZE)
+            (r, c)
+            for r in range(SIZE)
+            for c in range(SIZE)
             if board[r][c] == EMPTY
         ]
         if not empty_cells:
@@ -178,26 +233,39 @@ class SudokuApp:
     def show_solution(self):
         """Показывает полное решение текущей головоломки."""
         if not messagebox.askyesno(
-                "Решение", "Показать полное решение? Партия будет завершена."):
+            "Решение", "Показать полное решение? Партия будет завершена."
+        ):
             return
         for r in range(SIZE):
             for c in range(SIZE):
                 if not self.given[r][c]:
                     self._set_cell(r, c, self.solution[r][c])
+        self._stop_timer()
 
+    # ------------------------------------------------------------------ #
+    # Обработка ввода
+    # ------------------------------------------------------------------ #
     def _make_key_handler(self, row, col):
+        """Возвращает обработчик нажатий клавиш для клетки (row, col)."""
+
         def handler(event):
-            if self.given[row][col]:
+            try:
+                if self.given[row][col]:
+                    return "break"  # заданные клетки изменять нельзя
+                if event.char.isdigit() and event.char != "0":
+                    self._set_cell(row, col, int(event.char))
+                elif event.keysym in ("BackSpace", "Delete"):
+                    self._set_cell(row, col, EMPTY)
+                return "break"  # блокируем стандартный ввод символов
+            except Exception as exc:  # ошибка ввода не должна ронять игру
+                self._on_unexpected_error(type(exc), exc, None)
                 return "break"
-            if event.char.isdigit() and event.char != "0":
-                self._set_cell(row, col, int(event.char))
-            elif event.keysym in ("BackSpace", "Delete"):
-                self._set_cell(row, col, EMPTY)
-            return "break"
 
         return handler
 
     def _make_select_handler(self, row, col):
+        """Возвращает обработчик выбора клетки (клик или фокус)."""
+
         def handler(_event):
             self.selected = (row, col)
             self._highlight()
@@ -205,6 +273,7 @@ class SudokuApp:
         return handler
 
     def _set_cell(self, row, col, value, color=COLOR_USER):
+        """Записывает число в клетку и обновляет её оформление."""
         cell = self.cells[row][col]
         cell.config(state=tk.NORMAL)
         cell.delete(0, tk.END)
@@ -213,11 +282,21 @@ class SudokuApp:
             if self.hinted[row][col]:
                 color = COLOR_HINT
             cell.config(fg=color)
+        if not self.given[row][col]:
+            cell.config(state=tk.NORMAL)
         self._highlight()
-        if is_complete(self._current_board(), self.solution):
-            messagebox.showinfo("Победа!", "Поздравляем! Судоку решено.")
+        # победа проверяется автоматически после каждого хода
+        board = self._current_board()
+        if is_complete(board, self.solution):
+            self._stop_timer()
+            messagebox.showinfo(
+                "Победа!",
+                f"Поздравляем! Судоку решено за "
+                f"{self._format_time(self._seconds)}.",
+            )
 
     def _current_board(self):
+        """Считывает текущее содержимое поля в двумерный список чисел."""
         board = [[EMPTY] * SIZE for _ in range(SIZE)]
         for r in range(SIZE):
             for c in range(SIZE):
@@ -225,7 +304,11 @@ class SudokuApp:
                 board[r][c] = int(text) if text else EMPTY
         return board
 
+    # ------------------------------------------------------------------ #
+    # Оформление поля
+    # ------------------------------------------------------------------ #
     def _render_board(self):
+        """Перерисовывает поле по данным текущей головоломки."""
         for r in range(SIZE):
             for c in range(SIZE):
                 cell = self.cells[r][c]
@@ -254,30 +337,81 @@ class SudokuApp:
         selected_value = board[row][col]
         for r in range(SIZE):
             for c in range(SIZE):
-                if (r == row or c == col
-                        or (box_row <= r < box_row + BOX_SIZE
-                            and box_col <= c < box_col + BOX_SIZE)):
+                same_area = (
+                    r == row
+                    or c == col
+                    or (box_row <= r < box_row + BOX_SIZE
+                        and box_col <= c < box_col + BOX_SIZE)
+                )
+                if same_area:
                     self.cells[r][c].config(bg=COLOR_PEER)
-                if selected_value != EMPTY and board[r][c] == selected_value:
+                if (
+                    selected_value != EMPTY
+                    and board[r][c] == selected_value
+                ):
                     self.cells[r][c].config(bg=COLOR_SAME)
         self.cells[row][col].config(bg=COLOR_SELECTED)
 
+    # ------------------------------------------------------------------ #
+    # Настройки и служебные методы
+    # ------------------------------------------------------------------ #
     def _apply_window_size(self):
         """Применяет выбранный в меню размер окна."""
         size = WINDOW_SIZES.get(self.window_size.get())
         if size:
             self.root.geometry(size)
 
+    def _update_status(self):
+        """Обновляет строку состояния."""
+        self.status_label.config(
+            text=f"Сложность: {self.difficulty.get()}"
+        )
+
+    def _restart_timer(self):
+        """Перезапускает таймер партии."""
+        self._stop_timer()
+        self._tick()
+
+    def _stop_timer(self):
+        """Останавливает таймер."""
+        if self._timer_job is not None:
+            self.root.after_cancel(self._timer_job)
+            self._timer_job = None
+
+    def _tick(self):
+        """Обновляет таймер раз в секунду."""
+        self.timer_label.config(
+            text=f"Время: {self._format_time(self._seconds)}"
+        )
+        self._seconds += 1
+        self._timer_job = self.root.after(1000, self._tick)
+
+    @staticmethod
+    def _format_time(seconds):
+        """Форматирует секунды в вид «мм:сс»."""
+        return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
     def _show_about(self):
+        """Показывает окно «О программе»."""
         messagebox.showinfo(
             "О программе",
-            "Головоломка «Судоку»\n\nЛабораторная работа № 3\n"
+            "Головоломка «Судоку»\n\n"
+            "Лабораторная работа № 3\n"
             "«Приложения с графическим интерфейсом»\n\n"
             "Python, библиотека Tkinter.",
         )
 
+    def _on_unexpected_error(self, exc_type, exc, _tb):
+        """Обрабатывает любые непредвиденные ошибки без выхода из игры."""
+        messagebox.showerror(
+            "Ошибка",
+            f"Произошла непредвиденная ошибка:\n{exc}\n\n"
+            "Можно продолжить игру.",
+        )
+
 
 def main():
+    """Точка входа: создаёт окно и запускает главный цикл."""
     root = tk.Tk()
     SudokuApp(root)
     root.mainloop()
